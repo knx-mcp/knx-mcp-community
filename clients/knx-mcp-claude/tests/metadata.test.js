@@ -28,6 +28,7 @@ test('KNX-MCP display uses the Claude technical identity and two named test bloc
     'manual_2_url',
     'manual_2_token',
     'allow_insecure_http',
+    'allow_untrusted_certificates',
   ]);
   for (const locale of ['en', 'de', 'fr', 'cs', 'it', 'ru']) {
     const value = JSON.parse(fs.readFileSync(path.join(root, 'locales', locale + '.json')));
@@ -42,6 +43,7 @@ test('KNX-MCP display uses the Claude technical identity and two named test bloc
       'manual_2_url',
       'manual_2_token',
       'allow_insecure_http',
+      'allow_untrusted_certificates',
     ]);
   }
 });

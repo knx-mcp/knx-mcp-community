@@ -1,21 +1,28 @@
 # Troubleshooting
 
 Start with `knx_connections`: client/server versions, state, `transport_error`,
-`last_call_error` and fixed guidance. Status is not continuous monitoring.
+`transport_detail`, `tcp_probe`, `certificate`, `last_call_error` and fixed
+guidance. Calling it also tries offline targets again at once; otherwise they are
+retried by themselves after 5, 15, 30 and then every 60 seconds.
 
 | Code or symptom | Action |
 |---|---|
 | No connections configured | Inspect `runtime.configuration_input`. Saved host settings may differ from the responding process; see the handoff section below. |
 | PROFILE_FILE_UNREADABLE | Check that the file exists and the Claude account can read it. Never attach it to support. |
 | PROFILE_REEXPORT_FROM_ETS / PROFILE_FORMAT_UNSUPPORTED | Export from the current App; do not edit only the format marker. |
-| PROFILE_IDENTITY_CHANGED_SELECT_NEW_FILE | Verify the new address/certificate in ETS, export under a new filename, replace selection. |
+| `profile_change` in `knx_connections` | The selected profile file was replaced since its last use (new address or certificate). The new file is used; if you did not export it, check the KNX-MCP panel. |
 | DUPLICATE_ENDPOINT / DUPLICATE_PROFILE_ID | Remove duplicate entries. Ambiguous entries are all disabled. |
 | Incomplete manual connection | Complete Name, URL, token together, or clear all three. |
 | HTTP_REQUIRES_EXPLICIT_CONSENT | Prefer HTTPS or deliberately allow unencrypted tests. |
 | ECONNREFUSED | Start project MCP and check host, port and firewall. |
+| EACCES / EPERM | This computer refused the connection before it left Claude: security software or a firewall rule blocks Claude. Allow Claude for this address and port. |
+| `tls_handshake_aborted: true` (ECONNRESET / EPROTO) | The server ended the TLS setup before showing a certificate. In KNX-MCP check the selected certificate, especially its private key; newer KNX-MCP versions show "HTTPS cannot be set up" in the panel. Choose a certificate with its key or let KNX-MCP create one. |
+| TLS_OR_NETWORK_FAILURE | Read `transport_detail` (system code) and `tcp_probe`. If the port is reachable for other programs (curl) but not for Claude, check security software. |
 | ENOTFOUND / EHOSTUNREACH | Check DNS, route and VPN. |
 | HTTP_401 / HTTP_403 | Check current key and access rules; export again after key changes. |
-| Certificate trust/name/validity failure | Use a current profile, or verify Windows trust, URL coverage and clocks. Never bypass validation. |
+| Certificate trust/name/validity failure | Use a current profile, or verify Windows trust, URL coverage and clocks. Compare `certificate.presented` with the KNX-MCP panel. |
+| SERVER_IDENTITY_CHANGED with another issuer in `certificate.presented` | Security software inspects HTTPS and shows its own certificate. Add an exception for the ETS address and port there, or turn on Accept HTTPS certificates that cannot be verified. |
+| `certificate_warning` / tools say certificate not verified | The setting accepted an unverified certificate. The connection is encrypted but not verified; inform the user before changes. |
 | CONNECTION_SETUP_TIMEOUT | Refresh this target after ETS is ready; other targets remain independent. |
 | RPC_-32602 | Correct parameters against the current schema. Not an offline connection by itself. |
 | TOOL_ERROR | Read the original ETS error/warnings. A transport retry is not required solely for this result. |

@@ -2,7 +2,7 @@
   "manifest_version": "0.3",
   "name": "knx-mcp-claude",
   "display_name": "KNX-MCP",
-  "version": "1.0.5",
+  "version": "1.0.9",
   "description": "Connect named KNX ETS endpoints using private profiles or two optional test connections.",
   "long_description": "Connect Claude Desktop on Windows to KNX-MCP ETS app 1.2.0.4 or a compatible later version. Prefer exported profiles for named ETS5/ETS6 endpoints. Two optional manual connections accept a name, URL and bearer token. HTTPS validates certificates; HTTP requires explicit consent. Uses the host Node.js runtime. ETS permissions and confirmations remain active. Tool results are shared with the AI host.",
   "author": {
@@ -27,7 +27,8 @@
         "KNX_MCP_MANUAL_2_NAME": "${user_config.manual_2_name}",
         "KNX_MCP_MANUAL_2_URL": "${user_config.manual_2_url}",
         "KNX_MCP_MANUAL_2_TOKEN": "${user_config.manual_2_token}",
-        "KNX_MCP_ALLOW_HTTP": "${user_config.allow_insecure_http}"
+        "KNX_MCP_ALLOW_HTTP": "${user_config.allow_insecure_http}",
+        "KNX_MCP_ALLOW_UNTRUSTED_TLS": "${user_config.allow_untrusted_certificates}"
       }
     }
   },
@@ -100,6 +101,13 @@
     "allow_insecure_http": {
       "title": "Allow unencrypted HTTP test connections",
       "description": "Off by default. HTTP exposes access keys and project data in transit. Use only for an intentional local or protected test. HTTPS never falls back to HTTP.",
+      "type": "boolean",
+      "required": false,
+      "default": false
+    },
+    "allow_untrusted_certificates": {
+      "title": "Accept HTTPS certificates that cannot be verified",
+      "description": "Off by default. For networks where security software inspects HTTPS or the certificate cannot be checked. The connection stays encrypted but is not verified: a program in between could read the access key. Claude is told on every tool when a certificate was not verified.",
       "type": "boolean",
       "required": false,
       "default": false

@@ -9,8 +9,8 @@ v certifikáty.
 
 | Přehled | Podrobnosti |
 | --- | --- |
-| Klient | **1.0.5** |
-| Instalační balíček | `KNX-MCP-1.0.5.mcpb` |
+| Klient | **1.0.9** |
+| Instalační balíček | `KNX-MCP-1.0.9.mcpb` |
 | Referenční verze aplikace ETS | KNX-MCP **1.2.0.4** a kompatibilní novější verze |
 | Platforma | Claude Desktop ve Windows |
 | Běhové prostředí | Node.js **22.16.0 nebo novější**, poskytované hostitelskou aplikací |
@@ -47,7 +47,7 @@ Tyto kroky opakujte pro každý další koncový bod ETS, který chcete použív
 
 ### 2. Nainstalujte rozšíření do Claude
 
-1. V nastavení rozšíření Claude nainstalujte **`KNX-MCP-1.0.5.mcpb`**.
+1. V nastavení rozšíření Claude nainstalujte **`KNX-MCP-1.0.9.mcpb`**.
 2. V části **Profily připojení (doporučeno)** vyberte exportované profily a uložte
    nastavení. Můžete vybrat až **32 profilů**.
 3. Claude úplně ukončete, včetně procesu v oznamovací oblasti, a znovu spusťte.
@@ -115,6 +115,16 @@ podporované zdroje důvěry Node/Windows pro účet, pod kterým běží Claude
 
 Importujte pouze ověřený veřejný certifikát, nebo použijte exportovaný profil.
 Rozšíření nemění úložiště certifikátů.
+
+### Certifikáty, které nelze ověřit
+
+Bezpečnostní software, který kontroluje HTTPS, ukazuje vlastní certifikát místo
+certifikátu z ETS; `knx_connections` pak v `certificate.presented` uvádí jiného
+vydavatele. Nejlépe v tomto softwaru nastavte výjimku pro adresu a port ETS.
+Jinak zapněte **Přijímat HTTPS certifikáty, které nelze ověřit** (ve výchozím
+stavu vypnuto). Spojení zůstává šifrované, ale není ověřené; každý nástroj
+tohoto spojení uvádí *certificate not verified* a `knx_connections` zobrazí
+varování s předloženým certifikátem.
 
 ### HTTP pro záměrné testování
 
@@ -186,8 +196,9 @@ chatu.
 
 ### Změňte adresu nebo certifikát koncového bodu
 
-Změnu ověřte v ETS, exportujte profil pod **novým názvem souboru** a nahraďte
-starý výběr v Claude. Tiché změny identity na stejné cestě profilu se odmítají.
+Profil v ETS exportujte znovu - do stejného nebo nového souboru - a rozšíření
+restartujte. Soubor nahrazený na stejné cestě se použije; `knx_connections`
+změnu jednou ohlásí (`profile_change`), aby vás na ni agent upozornil.
 
 ### Odeberte rozšíření
 

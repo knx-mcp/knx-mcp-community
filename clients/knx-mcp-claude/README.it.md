@@ -9,8 +9,8 @@ certificati.
 
 | In breve | Dettagli |
 | --- | --- |
-| Client | **1.0.5** |
-| Pacchetto di installazione | `KNX-MCP-1.0.5.mcpb` |
+| Client | **1.0.9** |
+| Pacchetto di installazione | `KNX-MCP-1.0.9.mcpb` |
 | Versione ETS App di riferimento | KNX-MCP **1.2.0.4** e versioni successive compatibili |
 | Piattaforma | Claude Desktop su Windows |
 | Runtime | Node.js **22.16.0 o successivo**, fornito dall’applicazione host |
@@ -50,7 +50,7 @@ Ripetere questi passaggi per ogni ulteriore endpoint ETS da utilizzare.
 
 ### 2. Installare l’estensione in Claude
 
-1. Installare **`KNX-MCP-1.0.5.mcpb`** nelle impostazioni delle estensioni di Claude.
+1. Installare **`KNX-MCP-1.0.9.mcpb`** nelle impostazioni delle estensioni di Claude.
 2. In **Profili di connessione (consigliato)**, selezionare i profili esportati e
    salvare le impostazioni. È possibile selezionare fino a **32 profili**.
 3. Chiudere completamente Claude, compreso il processo nell’area di notifica,
@@ -121,6 +121,17 @@ per l’account che esegue Claude.
 
 Importare solo un certificato pubblico verificato oppure utilizzare un profilo
 esportato. L’estensione non modifica gli archivi dei certificati.
+
+### Certificati non verificabili
+
+Un software di sicurezza che ispeziona HTTPS presenta un proprio certificato al
+posto di quello di ETS; `knx_connections` mostra allora un altro emittente in
+`certificate.presented`. Preferibilmente creare in quel software un'eccezione per
+indirizzo e porta di ETS. Altrimenti attivare **Accetta certificati HTTPS non
+verificabili** (disattivato per impostazione predefinita). La connessione resta
+cifrata ma non verificata; ogni strumento di questa connessione indica
+*certificate not verified* e `knx_connections` mostra un avviso con il
+certificato presentato.
 
 ### HTTP per test intenzionali
 
@@ -196,9 +207,10 @@ non riutilizzare nomi provenienti dalla cronologia di vecchie chat.
 
 ### Cambiare l’indirizzo o il certificato di un endpoint
 
-Verificare la modifica in ETS, esportare il profilo con un **nuovo nome di file**
-e sostituire la vecchia selezione in Claude. I cambiamenti silenziosi di identità
-nello stesso percorso del profilo vengono rifiutati.
+Esportare di nuovo il profilo in ETS - nello stesso file o in uno nuovo - e
+riavviare l’estensione. Un file sostituito nello stesso percorso viene usato;
+`knx_connections` segnala la modifica una volta (`profile_change`) così che
+l’agente ve la comunichi.
 
 ### Rimuovere l’estensione
 

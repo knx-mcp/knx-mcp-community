@@ -36,6 +36,11 @@ async function site(t, name, mode = 'ready', delay = 0, tls = null) {
     let text = '';
     req.on('data', (chunk) => (text += chunk));
     req.on('end', () => {
+      if (req.method === 'DELETE') {
+        res.writeHead(200);
+        res.end();
+        return;
+      }
       const body = JSON.parse(text);
       state.received.push(body.method);
       if (state.mode === 'silent') return;

@@ -34,6 +34,10 @@
     "allow_insecure_http": {
       "title": "Consenti HTTP non cifrato per le connessioni di prova",
       "description": "Disattivato per impostazione predefinita. HTTP espone chiavi di accesso e dati di progetto durante il trasferimento. Solo per prove locali o protette intenzionali. Nessun passaggio automatico da HTTPS a HTTP."
+    },
+    "allow_untrusted_certificates": {
+      "title": "Accetta certificati HTTPS non verificabili",
+      "description": "Disattivato per impostazione predefinita. Per reti in cui un software di sicurezza ispeziona HTTPS o il certificato non può essere verificato. La connessione resta cifrata ma non verificata: un programma intermedio potrebbe leggere la chiave di accesso. Claude viene avvisato in ogni strumento quando un certificato non è stato verificato."
     }
   }
 }

@@ -8,8 +8,8 @@ without mixing their sessions, credentials or certificate trust.
 
 | At a glance | Details |
 | --- | --- |
-| Client | **1.0.5** |
-| Installation package | `KNX-MCP-1.0.5.mcpb` |
+| Client | **1.0.9** |
+| Installation package | `KNX-MCP-1.0.9.mcpb` |
 | ETS App compatibility baseline | KNX-MCP **1.2.0.4** and compatible later versions |
 | Platform | Claude Desktop on Windows |
 | Runtime | Node.js **22.16.0 or later**, supplied by the host |
@@ -45,7 +45,7 @@ Repeat these steps for each additional ETS endpoint you want to use.
 
 ### 2. Install the extension in Claude
 
-1. Install **`KNX-MCP-1.0.5.mcpb`** in Claude's extension settings.
+1. Install **`KNX-MCP-1.0.9.mcpb`** in Claude's extension settings.
 2. Under **Connection profiles (recommended)**, select the exported profile files
    and save the settings. You can select up to **32 profiles**.
 3. Fully quit Claude, including its notification-area process, and start it again.
@@ -111,6 +111,16 @@ supported Node/Windows trust sources for the account running Claude.
 
 Import only a verified public certificate, or use an exported profile instead.
 The extension does not modify certificate stores.
+
+### Certificates that cannot be verified
+
+Security software that inspects HTTPS shows its own certificate instead of the
+one from ETS; `knx_connections` then lists another issuer under
+`certificate.presented`. Prefer an exception for the ETS address and port in
+that software. Otherwise enable **Accept HTTPS certificates that cannot be
+verified** (off by default). The connection stays encrypted but is not
+verified; every tool of that connection says *certificate not verified*, and
+`knx_connections` shows a warning with the certificate that was presented.
 
 ### HTTP for deliberate tests
 
@@ -181,9 +191,9 @@ Use the tools loaded for the new chat; do not reuse names from old chat history.
 
 ### Change an endpoint address or certificate
 
-Verify the change in ETS, export a profile to a **new filename**, and replace the
-old selection in Claude. Silent identity changes at the same profile path are
-refused.
+Export the profile again in ETS - to the same file or a new one - and restart
+the extension. A file replaced at the same path is used; `knx_connections`
+reports the change once (`profile_change`) so the agent can tell you about it.
 
 ### Remove the extension
 

@@ -36,7 +36,7 @@ The automated tests use local mock servers and generated certificates. The nativ
 
 ## Independent startup
 
-Local MCP control stays responsive with no valid inputs. Each selected file and manual block is validated separately; invalid entries are not used for network access. Ambiguous endpoint/ID groups are disabled as a whole. Invalid old profile formats still require explicit re-export, rather than relaxed certificate/key validation. Public identity records retain their existing verification rules.
+Local MCP control stays responsive with no valid inputs. Each selected file and manual block is validated separately; invalid entries are not used for network access. Ambiguous endpoint/ID groups are disabled as a whole. Invalid old profile formats still require explicit re-export, rather than relaxed certificate/key validation. Public identity records detect a profile file replaced at the same path; since 1.0.9 the new file is used and the change is reported once (`profile_change`) instead of being refused.
 
 Discovery probes receive JSON-RPC method-not-found; this does not claim support for a new protocol generation. Upstream requests start only after the host initialized notification. Ready catalogs are published independently through the client-facing stdio list-change notification; the ETS server's transport/capabilities are unchanged. Setup is bounded across its phases and aborts its own sockets. Tool calls retain their existing cancellation/recovery/write barriers and are never automatically replayed after uncertain network outcomes.
 

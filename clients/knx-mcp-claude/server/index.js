@@ -62,6 +62,7 @@ try {
 // Keep the MCP control channel available even with no valid configured endpoints.
 connector = new Connector(configuration.connections, {
   setupErrors: configuration.errors,
+  allowUntrusted: configuration.allowUntrusted === true,
   notify: (message) => {
     diagnostic({ event: 'local_tools_changed', tools: connector.tools.size + 2 });
     write(message);

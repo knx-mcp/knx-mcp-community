@@ -9,8 +9,8 @@ Zertifikatsvertrauen verwenden.
 
 | Auf einen Blick | Angaben |
 | --- | --- |
-| Client | **1.0.5** |
-| Installationspaket | `KNX-MCP-1.0.5.mcpb` |
+| Client | **1.0.9** |
+| Installationspaket | `KNX-MCP-1.0.9.mcpb` |
 | Kompatibilitätsbasis der ETS-App | KNX-MCP **1.2.0.4** und kompatible Folgeversionen |
 | Plattform | Claude Desktop unter Windows |
 | Laufzeit | Node.js **ab 22.16.0**, vom Host bereitgestellt |
@@ -49,7 +49,7 @@ Diese Schritte für jeden weiteren gewünschten ETS-Endpunkt wiederholen.
 
 ### 2. Die Erweiterung in Claude installieren
 
-1. **`KNX-MCP-1.0.5.mcpb`** in Claudes Erweiterungseinstellungen installieren.
+1. **`KNX-MCP-1.0.9.mcpb`** in Claudes Erweiterungseinstellungen installieren.
 2. Unter **Verbindungsprofile (empfohlen)** die exportierten Profildateien auswählen
    und speichern. Es können bis zu **32 Profile** ausgewählt werden.
 3. Claude vollständig beenden, einschließlich des Prozesses im Infobereich,
@@ -118,6 +118,17 @@ unterstützten Node-/Windows-Vertrauensquellen des Claude-Kontos akzeptiert werd
 
 Nur ein geprüftes öffentliches Zertifikat importieren oder ein exportiertes
 Profil verwenden. Die Erweiterung verändert keine Zertifikatsspeicher.
+
+### Zertifikate, die nicht geprüft werden können
+
+Eine Sicherheitssoftware, die HTTPS prüft, zeigt ihr eigenes Zertifikat statt
+dem von ETS; `knx_connections` nennt dann unter `certificate.presented` einen
+anderen Aussteller. Am besten in dieser Software eine Ausnahme für Adresse und
+Port von ETS einrichten. Sonst **HTTPS-Zertifikate akzeptieren, die nicht geprüft
+werden können** einschalten (standardmäßig aus). Die Verbindung bleibt
+verschlüsselt, ist aber nicht geprüft; jedes Werkzeug dieser Verbindung meldet
+*certificate not verified*, und `knx_connections` zeigt eine Warnung mit dem
+gezeigten Zertifikat.
 
 ### HTTP für gezielte Tests
 
@@ -192,9 +203,10 @@ aus alten Chatverläufen übernehmen.
 
 ### Endpunktadresse oder Zertifikat ändern
 
-Die Änderung in ETS prüfen, ein Profil unter **neuem Dateinamen** exportieren und
-die bisherige Auswahl in Claude ersetzen. Stille Identitätsänderungen am selben
-Profilpfad werden abgelehnt.
+Das Profil in ETS erneut exportieren - in dieselbe oder eine neue Datei - und
+die Erweiterung neu starten. Eine am selben Pfad ersetzte Datei wird verwendet;
+`knx_connections` meldet die Änderung einmal (`profile_change`), damit der Agent
+dich darauf hinweist.
 
 ### Die Erweiterung entfernen
 

@@ -151,8 +151,10 @@ function readProfiles(paths) {
     });
   });
 }
-// Remember only public identities on the agent computer. Reusing a selected file path
-// for a different server requires a new, consciously selected profile file.
+// Remember only public identities on the agent computer (no keys). Since 1.0.9 a
+// profile exported again to the same path is used and the change is reported once
+// (profile_change) instead of refused. Returns per profile null or
+// { previous_endpoint, previous_sha256 }.
 function rememberProfiles(
   profiles,
   paths,
@@ -163,6 +165,7 @@ function rememberProfiles(
     'identities',
   ),
 ) {
+  const changes = [];
   try {
     fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
     profiles.forEach((profile, index) => {
@@ -176,38 +179,64 @@ function rememberProfiles(
         endpoint: profile.url.href,
         fingerprint: profile.fingerprint,
       });
-      let fd;
+      let previous = null;
       try {
-        fd = fs.openSync(record, 'wx', 0o600);
+        if (fs.statSync(record).size <= 4096)
+          previous = JSON.parse(fs.readFileSync(record, 'utf8'));
+      } catch (e) {
+        if (e.code !== 'ENOENT' && !(e instanceof SyntaxError)) throw e;
+      }
+      // Compare only the server identity; credentials and display names are not persisted.
+      const same =
+        previous &&
+        canonical({
+          id: previous.id,
+          endpoint: previous.endpoint,
+          fingerprint: previous.fingerprint,
+        }) === identity;
+      if (same) {
+        changes.push(null);
+        return;
+      }
+      const known = previous && typeof previous.endpoint === 'string';
+      changes.push(
+        known
+          ? {
+              previous_endpoint: previous.endpoint,
+              previous_sha256:
+                typeof previous.fingerprint === 'string' ? previous.fingerprint : null,
+            }
+          : null,
+      );
+      // Replace the record in one step; a reader never sees half a file.
+      const temporary = record + '.' + process.pid + '.tmp';
+      const fd = fs.openSync(temporary, 'w', 0o600);
+      try {
         fs.writeFileSync(fd, identity);
         fs.fsyncSync(fd);
-      } catch (e) {
-        if (e.code !== 'EEXIST') throw e;
-        requireValue(fs.statSync(record).size <= 4096, 'PROFILE_IDENTITY_CHANGED_SELECT_NEW_FILE');
-        let previous;
-        try {
-          previous = JSON.parse(fs.readFileSync(record, 'utf8'));
-        } catch {
-          throw new ConnectorError('PROFILE_IDENTITY_CHANGED_SELECT_NEW_FILE');
-        }
-        // Compare only the server identity; credentials and display names are not persisted.
-        requireValue(
-          previous &&
-            canonical({
-              id: previous.id,
-              endpoint: previous.endpoint,
-              fingerprint: previous.fingerprint,
-            }) === identity,
-          'PROFILE_IDENTITY_CHANGED_SELECT_NEW_FILE',
-        );
       } finally {
-        if (fd !== undefined) fs.closeSync(fd);
+        fs.closeSync(fd);
       }
+      fs.renameSync(temporary, record);
     });
   } catch (e) {
     if (e instanceof ConnectorError) throw e;
     throw new ConnectorError('PUBLIC_IDENTITY_RECORD_UNAVAILABLE');
   }
+  return changes;
+}
+
+/**
+ * The explicit choice to accept HTTPS certificates that cannot be verified, for
+ * every connection - profiles and manual ones (1.0.7). Off unless set to true.
+ */
+function readUntrustedConsent(environment = process.env) {
+  const raw = environment.KNX_MCP_ALLOW_UNTRUSTED_TLS;
+  requireValue(
+    raw === undefined || raw === '' || raw === 'true' || raw === 'false',
+    'UNTRUSTED_CONSENT_INVALID',
+  );
+  return raw === 'true';
 }
 
 /** Read only the six declared manual fields and the explicit HTTP consent flag. */
@@ -311,6 +340,7 @@ module.exports = {
   readProfiles,
   rememberProfiles,
   readManualConnections,
+  readUntrustedConsent,
   readConnections,
   PROFILES_LIMIT,
   MANUAL_LIMIT,

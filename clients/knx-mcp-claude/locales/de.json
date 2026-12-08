@@ -34,6 +34,10 @@
     "allow_insecure_http": {
       "title": "Unverschlüsseltes HTTP für Testverbindungen erlauben",
       "description": "Standardmäßig aus. Bei HTTP sind Zugangsschlüssel und Projektdaten auf dem Übertragungsweg unverschlüsselt. Nur für bewusste lokale oder geschützte Tests. Kein automatischer Wechsel von HTTPS auf HTTP."
+    },
+    "allow_untrusted_certificates": {
+      "title": "HTTPS-Zertifikate akzeptieren, die nicht geprüft werden können",
+      "description": "Standardmäßig aus. Für Netze, in denen eine Sicherheitssoftware HTTPS prüft oder das Zertifikat nicht geprüft werden kann. Die Verbindung bleibt verschlüsselt, ist aber nicht geprüft: Ein Programm dazwischen könnte den Zugangsschlüssel lesen. Claude erfährt bei jedem Werkzeug, wenn ein Zertifikat nicht geprüft wurde."
     }
   }
 }

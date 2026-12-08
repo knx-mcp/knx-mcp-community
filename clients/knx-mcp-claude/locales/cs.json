@@ -34,6 +34,10 @@
     "allow_insecure_http": {
       "title": "Povolit nešifrované HTTP pro testovací připojení",
       "description": "Ve výchozím stavu vypnuto. HTTP přenáší přístupové klíče a projektová data nešifrovaně. Pouze pro vědomé místní nebo chráněné testování. HTTPS nikdy automaticky nepřejde na HTTP."
+    },
+    "allow_untrusted_certificates": {
+      "title": "Přijímat HTTPS certifikáty, které nelze ověřit",
+      "description": "Ve výchozím stavu vypnuto. Pro sítě, kde bezpečnostní software kontroluje HTTPS nebo certifikát nelze ověřit. Spojení zůstává šifrované, ale není ověřené: program mezi nimi by mohl přečíst přístupový klíč. Claude je u každého nástroje upozorněn, když certifikát nebyl ověřen."
     }
   }
 }
