@@ -32,6 +32,11 @@ async function fixture(t, name = 'Fixture', version = '1.2.0.4') {
     let text = '';
     req.on('data', (chunk) => (text += chunk));
     req.on('end', () => {
+      if (req.method === 'DELETE') {
+        res.writeHead(200);
+        res.end();
+        return;
+      }
       const body = JSON.parse(text);
       const reply = (result) => res.end(JSON.stringify({ jsonrpc: '2.0', id: body.id, result }));
       if (body.method === 'initialize') {
@@ -206,7 +211,6 @@ test('Diagnostic guidance and server metadata are bounded and safe', () => {
   assert.equal(data.version.length, 64);
   assert(!Object.hasOwn(data, 'secret'));
   assert.match(errorHint('MANUAL_1_COMPLETE_NAME_URL_TOKEN_REQUIRED'), /Name/);
-  assert.match(errorHint('PROFILE_IDENTITY_CHANGED_SELECT_NEW_FILE'), /newly named/);
   assert(!errorHint('unknown-with-secret').includes('unknown-with-secret'));
   assert.equal(clientInfo().ets_app_baseline, '1.2.0.4');
 });

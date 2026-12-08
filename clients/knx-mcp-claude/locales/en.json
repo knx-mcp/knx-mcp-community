@@ -34,6 +34,10 @@
     "allow_insecure_http": {
       "title": "Allow unencrypted HTTP test connections",
       "description": "Off by default. HTTP exposes access keys and project data in transit. Use only for an intentional local or protected test. HTTPS never falls back to HTTP."
+    },
+    "allow_untrusted_certificates": {
+      "title": "Accept HTTPS certificates that cannot be verified",
+      "description": "Off by default. For networks where security software inspects HTTPS or the certificate cannot be checked. The connection stays encrypted but is not verified: a program in between could read the access key. Claude is told on every tool when a certificate was not verified."
     }
   }
 }

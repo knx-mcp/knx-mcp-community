@@ -23,8 +23,6 @@ const HINTS = Object.freeze({
     'The same endpoint is selected more than once. Keep either its profile or one manual entry, not both.',
   DUPLICATE_PROFILE_ID:
     'Two profiles identify the same connection. Remove the duplicate or export the intended connection again.',
-  PROFILE_IDENTITY_CHANGED_SELECT_NEW_FILE:
-    'The selected file now identifies another server or certificate. Verify the change and select a newly named export.',
   HTTP_REQUIRES_EXPLICIT_CONSENT:
     'HTTP is unencrypted. Enable the HTTP test option deliberately or use HTTPS.',
   MANUAL_CONNECTION_INCOMPLETE:
@@ -38,6 +36,25 @@ const HINTS = Object.freeze({
   HTTP_404:
     'Check the endpoint URL and /mcp path. This response is not automatically treated as a lost session.',
   ECONNREFUSED: 'Start project MCP in ETS and check the configured host and port.',
+  EACCES:
+    'The connection was refused by this computer before it left Claude - typically security software or a firewall rule that blocks Claude. Allow Claude for this address and port.',
+  EPERM:
+    'The connection was refused by this computer before it left Claude - typically security software or a firewall rule that blocks Claude. Allow Claude for this address and port.',
+  ENETUNREACH: 'No network route to the endpoint. Check the network connection, VPN and address.',
+  ECONNABORTED:
+    'The connection was aborted on this computer. Check security software and firewall, then refresh.',
+  EPROTO:
+    'The TLS handshake failed. Check that the URL scheme matches ETS (http or https) and that no other program answers on this port.',
+  TLS_HANDSHAKE_ABORTED:
+    'The server aborted the TLS setup before showing a certificate. In KNX-MCP check the selected certificate, especially its private key: newer KNX-MCP versions show "HTTPS cannot be set up" in the panel. Choose a certificate with its key or let KNX-MCP create one.',
+  TLS_OR_NETWORK_FAILURE:
+    'The connection failed for a reason without its own code. transport_detail names the system code, tcp_probe whether the port accepts connections at all. If the port is reachable for other programs but not for Claude, check security software.',
+  SERVER_IDENTITY_CHANGED:
+    'The server showed a different certificate than the profile. Compare certificate.presented with the KNX-MCP panel; if security software inspects HTTPS, allow untrusted certificates in the extension settings or add an exception there.',
+  CERTIFICATE_UNTRUSTED:
+    'The HTTPS certificate is not trusted. Use an exported profile, trust the verified certificate, or allow untrusted certificates in the extension settings.',
+  UNTRUSTED_CONSENT_INVALID:
+    'Turn the option for untrusted certificates off and on again and save.',
   ENOTFOUND: 'The computer name could not be resolved. Check the name and network connection.',
   EHOSTUNREACH: 'The endpoint could not be reached. Check the route, VPN and firewall.',
   ECONNRESET:
@@ -88,7 +105,7 @@ function errorHint(code) {
       'SELF_SIGNED_CERT_IN_CHAIN',
     ].includes(code)
   )
-    return 'The HTTPS certificate is not trusted. Prefer an exported profile or install the verified certificate in a supported Windows trust store.';
+    return 'The HTTPS certificate is not trusted. Prefer an exported profile or install the verified certificate in a supported Windows trust store. certificate.presented shows the certificate the server showed; if security software inspects HTTPS, untrusted certificates can be allowed in the extension settings.';
   if (/^RPC_-?\d+$/.test(code))
     return 'ETS returned a JSON-RPC error. Check the request and current tool definition; this alone does not mean the transport disconnected.';
   return 'Check this connection in the extension settings and ETS diagnostics. Do not share access keys or complete profiles in support reports.';
@@ -135,6 +152,7 @@ function launchInputs(args, environment) {
     ).length,
     manual_blocks: Object.freeze(blocks),
     http_option: state(environment.KNX_MCP_ALLOW_HTTP),
+    untrusted_certificates_option: state(environment.KNX_MCP_ALLOW_UNTRUSTED_TLS),
   });
 }
 module.exports = { errorHint, serverMetadata, launchInputs };

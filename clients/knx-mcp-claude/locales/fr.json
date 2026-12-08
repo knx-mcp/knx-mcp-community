@@ -34,6 +34,10 @@
     "allow_insecure_http": {
       "title": "Autoriser les connexions de test HTTP non chiffrées",
       "description": "Désactivé par défaut. HTTP transmet la clé d’accès et les données du projet sans chiffrement. Réservé aux tests locaux ou protégés choisis explicitement. HTTPS ne bascule jamais automatiquement vers HTTP."
+    },
+    "allow_untrusted_certificates": {
+      "title": "Accepter les certificats HTTPS non vérifiables",
+      "description": "Désactivé par défaut. Pour les réseaux où un logiciel de sécurité inspecte HTTPS ou où le certificat ne peut pas être vérifié. La connexion reste chiffrée mais n'est pas vérifiée : un programme intermédiaire pourrait lire la clé d'accès. Claude est averti sur chaque outil lorsqu'un certificat n'a pas été vérifié."
     }
   }
 }

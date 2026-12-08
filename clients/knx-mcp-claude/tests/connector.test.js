@@ -127,6 +127,10 @@ async function mock(name, accessKey, certificate = pem) {
     init: 0,
     rejectWrites: false,
     structuredOnly: false,
+    adopt: false,
+    version: 'test',
+    extraTool: false,
+    deleted: [],
     seen: [],
   };
   const tools = [
@@ -154,6 +158,13 @@ async function mock(name, accessKey, certificate = pem) {
       let text = '';
       req.on('data', (chunk) => (text += chunk));
       req.on('end', () => {
+        if (req.method === 'DELETE') {
+          state.deleted.push(req.headers['mcp-session-id']);
+          state.sessions.delete(req.headers['mcp-session-id']);
+          res.writeHead(200);
+          res.end();
+          return;
+        }
         const body = JSON.parse(text);
         state.seen.push({
           method: body.method,
@@ -184,7 +195,7 @@ async function mock(name, accessKey, certificate = pem) {
               result: {
                 protocolVersion: PROTOCOL,
                 capabilities: { tools: { listChanged: false } },
-                serverInfo: { name: 'knx-mcp', version: 'test' },
+                serverInfo: { name: 'knx-mcp', version: state.version },
                 instructions: 'Fixture ' + name,
               },
             },
@@ -192,16 +203,34 @@ async function mock(name, accessKey, certificate = pem) {
           );
           return;
         }
+        let adopted = false;
         if (!state.sessions.has(req.headers['mcp-session-id'])) {
-          reply(404, { error: 'session_not_found' });
-          return;
+          if (!state.adopt) {
+            reply(404, { error: 'session_not_found' });
+            return;
+          }
+          // Like the ETS App: an unknown id gets a new context and a notice.
+          state.sessions.add(req.headers['mcp-session-id']);
+          adopted = true;
         }
         if (body.method === 'notifications/initialized') {
           reply(202);
           return;
         }
         let result;
-        if (body.method === 'tools/list') result = { tools };
+        if (body.method === 'tools/list')
+          result = {
+            tools: state.extraTool
+              ? [
+                  ...tools,
+                  {
+                    name: 'test_new',
+                    inputSchema: { type: 'object', properties: {} },
+                    annotations: { readOnlyHint: true },
+                  },
+                ]
+              : tools,
+          };
         else if (body.method === 'tools/call') {
           const tool = body.params.name;
           if (tool === 'test_write') {
@@ -215,9 +244,14 @@ async function mock(name, accessKey, certificate = pem) {
             tool === 'ets_list_projects'
               ? { projects: [{ name, key: name + '-key' }] }
               : { site: name, answer: 42 };
+          const warnings = adopted
+            ? ['SESSION_RECOVERED: The previous session no longer exists.']
+            : [];
           result = {
-            content: state.structuredOnly ? [] : [{ type: 'text', text: JSON.stringify({ data }) }],
-            structuredContent: { data },
+            content: state.structuredOnly
+              ? []
+              : [{ type: 'text', text: JSON.stringify({ data, warnings }) }],
+            structuredContent: { data, warnings },
             isError: false,
           };
         } else result = {};
@@ -378,18 +412,20 @@ test('Scoped certificate trust does not install global trust and rejects a repla
     c.close();
   }
 });
-test('Selected profile identity cannot silently change; renaming the display is harmless', () => {
+test('A profile file replaced at the same path is used and reported once (1.0.9)', () => {
   const input = file(profile(12345, '3'));
   const dir = path.join(tmp, 'identity');
   const p = readProfiles([input]);
-  rememberProfiles(p, [input], dir);
-  rememberProfiles([{ ...p[0], name: 'New display' }], [input], dir);
-  assert.throws(
-    () =>
-      rememberProfiles([{ ...p[0], url: new URL('https://127.0.0.1:12346/mcp') }], [input], dir),
-    /PROFILE_IDENTITY_CHANGED/,
-  );
-  rememberProfiles([{ ...p[0], key: 'rotated-secret' }], [input], dir);
+  assert.deepEqual(rememberProfiles(p, [input], dir), [null]);
+  assert.deepEqual(rememberProfiles([{ ...p[0], name: 'New display' }], [input], dir), [null]);
+  const moved = { ...p[0], url: new URL('https://127.0.0.1:12346/mcp') };
+  assert.deepEqual(rememberProfiles([moved], [input], dir), [
+    { previous_endpoint: p[0].url.href, previous_sha256: p[0].fingerprint },
+  ]);
+  // The record now holds the new identity: the next start reports nothing.
+  assert.deepEqual(rememberProfiles([moved], [input], dir), [null]);
+  assert.deepEqual(rememberProfiles([{ ...moved, key: 'rotated-secret' }], [input], dir), [null]);
+  assert.equal(fs.readdirSync(dir).length, 1);
   const contents = fs.readFileSync(path.join(dir, fs.readdirSync(dir)[0]), 'utf8');
   assert(!contents.includes('"key"'));
 });
@@ -594,12 +630,40 @@ test('Public identity records migrate from old key-slot metadata while retaining
       credentialSlot: 8,
     }),
   );
-  rememberProfiles([{ ...p, key: 'new-key' }], [input], dir);
+  assert.deepEqual(rememberProfiles([{ ...p, key: 'new-key' }], [input], dir), [null]);
   assert(!fs.readFileSync(marker, 'utf8').includes('new-key'));
-  assert.throws(
-    () => rememberProfiles([{ ...p, fingerprint: '0'.repeat(64) }], [input], dir),
-    /PROFILE_IDENTITY_CHANGED/,
-  );
+  assert.deepEqual(rememberProfiles([{ ...p, fingerprint: '0'.repeat(64) }], [input], dir), [
+    { previous_endpoint: p.url.href, previous_sha256: p.fingerprint },
+  ]);
+  // A damaged record is replaced without a report.
+  fs.writeFileSync(marker, '{broken');
+  assert.deepEqual(rememberProfiles([p], [input], dir), [null]);
+  assert(fs.readFileSync(marker, 'utf8').includes(p.fingerprint));
+});
+
+test('A replaced profile shows profile_change and a notice for the agent, the connection is used', () => {
+  const { loadConfiguration } = require('../server/configuration');
+  const dir = path.join(tmp, 'identity-status');
+  const input = file(profile(12347, '7'));
+  const remember = (profiles, paths) => rememberProfiles(profiles, paths, dir);
+  const first = loadConfiguration([input], {}, remember);
+  assert.equal(first.errors.length, 0);
+  assert.equal(first.connections[0].profileChange, null);
+  fs.writeFileSync(input, JSON.stringify(profile(12348, '7')));
+  const second = loadConfiguration([input], {}, remember);
+  assert.equal(second.errors.length, 0);
+  assert.equal(second.connections.length, 1);
+  const c = new Connector(second.connections, { autoRetry: false });
+  try {
+    const status = c.status()[0];
+    assert.equal(status.profile_change.previous_endpoint, 'https://127.0.0.1:12347/mcp');
+    assert.equal(status.profile_change.endpoint, 'https://127.0.0.1:12348/mcp');
+    assert.match(status.profile_change_notice, /address changed/);
+    assert.match(status.profile_change_notice, /new file is used/);
+  } finally {
+    c.close();
+  }
+  assert.equal(loadConfiguration([input], {}, remember).connections[0].profileChange, null);
 });
 
 test('More than eight distinct keys and profile limit remain independent of removed key slots', async () => {
@@ -678,6 +742,7 @@ test('MCPB configuration supports files and two named tests and includes the ori
     'manual_2_url',
     'manual_2_token',
     'allow_insecure_http',
+    'allow_untrusted_certificates',
   ]);
   assert.equal(manifest.user_config.connection_files.multiple, true);
   assert.equal(
@@ -704,6 +769,7 @@ test('MCPB configuration supports files and two named tests and includes the ori
       'manual_2_url',
       'manual_2_token',
       'allow_insecure_http',
+      'allow_untrusted_certificates',
     ]);
   }
 });
@@ -724,4 +790,82 @@ test('Claude v1 profiles never downgrade to plaintext HTTP', () => {
   const input = profile(12345, 'b');
   input.endpoint = 'http://127.0.0.1:12345/mcp';
   assert.throws(() => readProfiles([file(input)]), /HTTPS_MCP_ENDPOINT_REQUIRED/);
+});
+
+test('An ETS App restart with a new build is picked up at the first answer that reports it', async () => {
+  const a = await mock('rebuilt', 'key');
+  const c = await initialized([file(profile(a.port, '9'))]);
+  try {
+    const old = c.endpoints[0].session;
+    a.state.sessions.clear();
+    a.state.adopt = true;
+    a.state.version = 'rebuilt';
+    a.state.extraTool = true;
+    const first = await call(c, route(c, 'ets_list_projects'));
+    assert.equal(first.isError, false);
+    assert(first.content[0].text.includes('SESSION_RECOVERED: The previous session'));
+    assert.equal(a.state.init, 2);
+    assert.deepEqual(a.state.deleted, [old]);
+    assert.notEqual(c.endpoints[0].session, old);
+    assert.equal(c.status()[0].server.version, 'rebuilt');
+    assert(route(c, 'test_new'));
+    // The App's own notice counted: one read with the project key clears the barrier,
+    // and that read carries no second notice.
+    const read = await call(c, route(c, 'test_read'), { project: 'rebuilt-key' });
+    assert(!read.content[0].text.startsWith('SESSION_RECOVERED'));
+    assert.equal(
+      (await call(c, route(c, 'test_write'), { project: 'rebuilt-key' })).isError,
+      false,
+    );
+    assert.equal(a.state.writes, 1);
+  } finally {
+    c.close();
+  }
+});
+
+test('A change right after the App reported a restart still waits for a recheck', async () => {
+  const a = await mock('restarted', 'key');
+  const c = await initialized([file(profile(a.port, '0'))]);
+  try {
+    a.state.sessions.clear();
+    a.state.adopt = true;
+    await call(c, route(c, 'test_read'));
+    const write = await call(c, route(c, 'test_write'), { project: 'restarted-key' });
+    assert.equal(write.structuredContent.error.code, 'PROJECT_RECHECK_REQUIRED');
+    assert.equal(a.state.writes, 0);
+    await call(c, route(c, 'ets_list_projects'));
+    await call(c, route(c, 'test_read'), { project: 'restarted-key' });
+    assert.equal(
+      (await call(c, route(c, 'test_write'), { project: 'restarted-key' })).isError,
+      false,
+    );
+  } finally {
+    c.close();
+  }
+});
+
+test('knx_refresh_connections initializes a connected site again and releases the old session', async () => {
+  const a = await mock('renewed', 'key');
+  const c = await initialized([file(profile(a.port, 'b'))]);
+  try {
+    const old = c.endpoints[0].session;
+    a.state.version = 'renewed';
+    const reply = await c.handle({
+      jsonrpc: '2.0',
+      id: 3,
+      method: 'tools/call',
+      params: { name: 'knx_refresh_connections', arguments: {} },
+    });
+    assert.equal(reply.isError, false);
+    await c.endpoints[0].refreshing;
+    assert.equal(a.state.init, 2);
+    assert.deepEqual(a.state.deleted, [old]);
+    assert.equal(c.status()[0].server.version, 'renewed');
+    assert.equal(c.status()[0].connected, true);
+    const write = await call(c, route(c, 'test_write'), { project: 'renewed-key' });
+    assert.equal(write.structuredContent.error.code, 'PROJECT_RECHECK_REQUIRED');
+    assert.equal(a.state.writes, 0);
+  } finally {
+    c.close();
+  }
 });

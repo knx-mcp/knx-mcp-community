@@ -12,6 +12,7 @@ const {
   ConnectorError,
   readProfiles,
   readManualConnections,
+  readUntrustedConsent,
   rememberProfiles,
   PROFILES_LIMIT,
   MANUAL_LIMIT,
@@ -75,15 +76,22 @@ function loadConfiguration(paths, environment = process.env, remember = remember
         throw new ConnectorError('DUPLICATE_ENDPOINT');
       if (candidates.some((other) => other !== candidate && other.connection.id === connection.id))
         throw new ConnectorError('DUPLICATE_PROFILE_ID');
-      if (file) remember([connection], [file]);
-      connections.push(Object.freeze({ ...connection, source }));
+      // A replaced profile file is used and reported, not refused (1.0.9).
+      const change = file ? (remember([connection], [file]) || [])[0] || null : null;
+      connections.push(Object.freeze({ ...connection, source, profileChange: change }));
     } catch (error) {
       errors.push(setupIssue(source, error));
     }
   }
   if (!connections.length && !errors.length)
     errors.push(setupIssue('configuration', new ConnectorError('NO_CONNECTIONS_CONFIGURED')));
-  return { connections, errors };
+  let allowUntrusted = false;
+  try {
+    allowUntrusted = readUntrustedConsent(environment);
+  } catch (error) {
+    errors.push(setupIssue('untrusted_certificates', error));
+  }
+  return { connections, errors, allowUntrusted };
 }
 
 module.exports = { loadConfiguration, setupIssue };

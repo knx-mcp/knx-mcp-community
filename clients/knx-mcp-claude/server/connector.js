@@ -9,6 +9,7 @@
 'use strict';
 
 const { TextDecoder } = require('node:util');
+const net = require('node:net');
 const { isReadOnly, toolMetadata } = require('./tool-metadata');
 const {
   ConnectorError,
@@ -23,6 +24,11 @@ const { createTransport } = require('./transport');
 const { VERSION, clientInfo } = require('./version');
 const { errorHint, serverMetadata } = require('./diagnostics');
 const SETUP_TIMEOUT_MS = 15000;
+// Offline targets are tried again by themselves (1.0.7): ETS started after Claude,
+// or a project opened later, no longer needs a manual refresh or restart.
+const RETRY_DELAYS_MS = [5000, 15000, 30000, 60000];
+const PROBE_TIMEOUT_MS = 3000;
+const UNVERIFIED_NOTE = 'certificate not verified';
 const PROTOCOL = '2025-06-18';
 const MESSAGE_LIMIT = 16 * 1024 * 1024;
 const READ_NOTICE =
@@ -48,6 +54,12 @@ function transportCode(error) {
   const allowed = new Set([
     'ECONNREFUSED',
     'ECONNRESET',
+    'ECONNABORTED',
+    'EACCES',
+    'EPERM',
+    'ENETUNREACH',
+    'EADDRNOTAVAIL',
+    'EPROTO',
     'ETIMEDOUT',
     'ENOTFOUND',
     'EHOSTUNREACH',
@@ -60,6 +72,84 @@ function transportCode(error) {
     'ERR_TLS_CERT_ALTNAME_INVALID',
   ]);
   return allowed.has(error?.code) ? error.code : 'TLS_OR_NETWORK_FAILURE';
+}
+// What stands behind TLS_OR_NETWORK_FAILURE: only Node's fixed code and system
+// call name, never a message, address or server text (1.0.7).
+function transportDetail(error) {
+  if (transportCode(error) !== 'TLS_OR_NETWORK_FAILURE') return null;
+  const code =
+    typeof error?.code === 'string' && /^[A-Z][A-Z0-9_]{1,63}$/.test(error.code)
+      ? error.code
+      : null;
+  const syscall =
+    typeof error?.syscall === 'string' && /^[a-z]{2,24}$/.test(error.syscall)
+      ? error.syscall
+      : null;
+  if (!code && !syscall)
+    return {
+      code: null,
+      syscall: null,
+      kind:
+        typeof error?.name === 'string' && /^[A-Za-z]{2,40}$/.test(error.name) ? error.name : null,
+    };
+  return { code, syscall };
+}
+// The TCP probe only where it tells something new (1.0.8): a refused connection
+// (ECONNREFUSED), a reset or TLS error after the connection was made and a
+// certificate or HTTP answer already prove that the port is reachable.
+const PROBE_CODES = new Set([
+  'EACCES',
+  'EPERM',
+  'ETIMEDOUT',
+  'ECONNABORTED',
+  'ENETUNREACH',
+  'EHOSTUNREACH',
+  'EADDRNOTAVAIL',
+  'CONNECTION_SETUP_TIMEOUT',
+  'TLS_OR_NETWORK_FAILURE',
+]);
+function probeWorthy(code) {
+  return PROBE_CODES.has(code || '');
+}
+function retryWorthy(code) {
+  return /^(E[A-Z]+|TLS_OR_NETWORK_FAILURE|CONNECTION_SETUP_TIMEOUT|REQUEST_TIMEOUT|HTTP_5\d\d)$/.test(
+    code || '',
+  );
+}
+
+// The ETS App answers an unknown session id with a new context of its own and says so
+// in the warnings. Its tool catalog, version and instructions may have changed with it.
+function serverRecovered(result) {
+  const warnings = result?.structuredContent?.warnings;
+  if (Array.isArray(warnings))
+    return warnings.some((w) => typeof w === 'string' && w.startsWith('SESSION_RECOVERED'));
+  for (const block of Array.isArray(result?.content) ? result.content : []) {
+    if (block?.type !== 'text' || typeof block.text !== 'string') continue;
+    if (!block.text.includes('SESSION_RECOVERED')) continue;
+    try {
+      const parsed = JSON.parse(block.text);
+      if (
+        Array.isArray(parsed?.warnings) &&
+        parsed.warnings.some((w) => typeof w === 'string' && w.startsWith('SESSION_RECOVERED'))
+      )
+        return true;
+    } catch {}
+  }
+  return false;
+}
+
+function projectKeysOf(name, result) {
+  if (name !== 'ets_list_projects' || result?.isError) return null;
+  let payload = result.structuredContent;
+  if (!payload) {
+    try {
+      payload = JSON.parse(result.content.find((c) => c.type === 'text')?.text || 'null');
+    } catch {}
+  }
+  if (!Array.isArray(payload?.data?.projects) || payload.data.projects.length > 256) return null;
+  return new Set(
+    payload.data.projects.map((p) => p.key).filter((k) => typeof k === 'string' && k.length <= 256),
+  );
 }
 
 class Endpoint {
@@ -81,7 +171,19 @@ class Endpoint {
     this.instructions = '';
     this.serverInfo = null;
     this.lastTransportError = null;
+    this.lastTransportDetail = null;
     this.lastCallError = null;
+    this.tcpProbe = null;
+    this.certificate = null;
+    this.handshakeAbort = null;
+    this.lastHandshakeAborted = false;
+    this.retryAttempts = 0;
+    this.retryTimer = null;
+    this.retryAt = null;
+    this.autoRetry = options.autoRetry !== false;
+    this.retryDelays = Array.isArray(options.retryDelaysMs)
+      ? options.retryDelaysMs
+      : RETRY_DELAYS_MS;
     this.chain = Promise.resolve();
     this.started = false;
     this.recovered = false;
@@ -91,9 +193,101 @@ class Endpoint {
     this.recoveryBarrier = 0;
     this.knownProjectKeys = new Set();
     this.noticePending = false;
-    const transport = createTransport(profile);
+    const transport = createTransport(profile, {
+      allowUntrusted: options.allowUntrusted === true,
+      onCertificate: (info) => this.certificateSeen(info),
+      onHandshakeAborted: (info) => {
+        this.handshakeAbort = info.code;
+      },
+    });
     this.transport = transport.client;
     this.agent = transport.agent;
+  }
+  get unverified() {
+    return !!this.certificate && this.certificate.accepted && !this.certificate.verified;
+  }
+  certificateSeen(info) {
+    const before = this.unverified;
+    this.handshakeAbort = null;
+    this.certificate = info;
+    if (!info.verified)
+      this.report(info.accepted ? 'certificate_accepted_unverified' : 'certificate_refused', {
+        code: info.code,
+      });
+    // The tool descriptions carry the warning; publish the change.
+    if (before !== this.unverified) setImmediate(() => this.changed());
+  }
+  // Remember what failed and why, then check whether the port answers at all.
+  transportFailed(error) {
+    this.lastTransportError = transportCode(error);
+    this.lastTransportDetail = transportDetail(error);
+    // The server ended the TLS setup before showing a certificate (1.0.8).
+    this.lastHandshakeAborted =
+      this.handshakeAbort !== null &&
+      (this.handshakeAbort === error?.code || this.handshakeAbort === this.lastTransportError);
+    this.handshakeAbort = null;
+    if (this.lastHandshakeAborted) this.tcpProbe = null;
+    else if (probeWorthy(this.lastTransportError)) this.probeTcp();
+  }
+  get transportHint() {
+    if (!this.lastTransportError) return null;
+    return errorHint(this.lastHandshakeAborted ? 'TLS_HANDSHAKE_ABORTED' : this.lastTransportError);
+  }
+  transportRecovered() {
+    this.lastTransportError = null;
+    this.lastTransportDetail = null;
+    this.lastHandshakeAborted = false;
+    this.tcpProbe = null;
+  }
+  // A plain TCP connect, nothing is sent: tells a blocked or closed port apart from
+  // a TLS or HTTP problem on an open one (1.0.7).
+  probeTcp() {
+    if (this.closed || this.probing) return;
+    this.probing = true;
+    const url = this.profile.url;
+    const port = Number(url.port) || (url.protocol === 'https:' ? 443 : 80);
+    const host = url.hostname.replace(/^\[|\]$/g, '');
+    let finished = false;
+    const socket = net.connect({ host, port });
+    const finish = (reachable, error) => {
+      if (finished) return;
+      finished = true;
+      clearTimeout(timer);
+      socket.destroy();
+      this.probing = false;
+      // Recovered meanwhile: the probe result is no longer needed.
+      if (!this.lastTransportError) return;
+      const code =
+        typeof error?.code === 'string' && /^[A-Z][A-Z0-9_]{1,63}$/.test(error.code)
+          ? error.code
+          : error
+            ? 'PROBE_FAILED'
+            : null;
+      this.tcpProbe = { reachable, code, at: new Date().toISOString() };
+      this.report('tcp_probe', { reachable, code });
+      if (!this.closed) this.changed();
+    };
+    const timer = setTimeout(() => finish(false, { code: 'ETIMEDOUT' }), PROBE_TIMEOUT_MS);
+    timer.unref?.();
+    socket.once('connect', () => finish(true, null));
+    socket.once('error', (error) => finish(false, error));
+  }
+  scheduleRetry() {
+    if (this.closed || !this.autoRetry || this.retryTimer) return;
+    const delay = this.retryDelays[Math.min(this.retryAttempts, this.retryDelays.length - 1)];
+    this.retryAttempts++;
+    this.retryAt = Date.now() + delay;
+    this.retryTimer = setTimeout(() => {
+      this.retryTimer = null;
+      this.retryAt = null;
+      if (!this.closed && this.state === 'offline') this.refresh();
+    }, delay);
+    this.retryTimer.unref?.();
+  }
+  cancelRetry() {
+    if (this.retryTimer) clearTimeout(this.retryTimer);
+    this.retryTimer = null;
+    this.retryAt = null;
   }
   report(event, extra = {}) {
     try {
@@ -248,6 +442,53 @@ class Endpoint {
       else req.end(bytes);
     });
   }
+  // Best effort: release a replaced session so it does not hold one of the App's client
+  // slots until it expires. Failures and refusals are ignored; nothing is retried.
+  endSession(session) {
+    if (!session || this.closed) return Promise.resolve();
+    return new Promise((resolve) => {
+      let done = false;
+      const finish = () => {
+        if (done) return;
+        done = true;
+        clearTimeout(timer);
+        this.pending.delete(req);
+        resolve();
+      };
+      const req = this.transport.request(
+        this.profile.url,
+        {
+          method: 'DELETE',
+          headers: {
+            Authorization: 'Bearer ' + this.profile.key,
+            'Mcp-Session-Id': session,
+            'MCP-Protocol-Version': this.protocol,
+            'User-Agent': 'knx-mcp-claude/' + VERSION,
+          },
+          agent: this.agent,
+        },
+        (res) => {
+          res.resume();
+          res.on('end', finish);
+          res.on('error', finish);
+          res.on('close', finish);
+        },
+      );
+      const timer = setTimeout(() => req.destroy(), 5000);
+      this.pending.add(req);
+      req.on('error', finish);
+      req.on('close', finish);
+      req.end();
+    });
+  }
+  // A fresh initialize for current version, instructions and catalog. The new context
+  // keeps the recovery barrier: changes need a project recheck first.
+  async renew(signal) {
+    const previous = this.session;
+    this.session = null;
+    await this.endSession(previous);
+    await this.initialize(signal);
+  }
   async initialize(parentSignal) {
     const controller = new AbortController();
     this.setupController = controller;
@@ -269,7 +510,7 @@ class Endpoint {
     } catch (error) {
       this.session = null;
       this.catalog = [];
-      this.lastTransportError = transportCode(error);
+      this.transportFailed(error);
       this.state = 'offline';
       this.report('connection_failed', { code: this.lastTransportError, phase: this.phase });
       throw error;
@@ -303,7 +544,7 @@ class Endpoint {
     await this.post('notifications/initialized', undefined, true, signal);
     await this.loadCatalog(signal);
     if (signal.aborted) throw signal.reason;
-    this.lastTransportError = null;
+    this.transportRecovered();
     if (this.started) {
       this.recovered = true;
       this.changeWarned = false;
@@ -346,7 +587,7 @@ class Endpoint {
     }
     throw new ConnectorError('TOO_MANY_TOOL_PAGES');
   }
-  refresh() {
+  refresh(options = {}) {
     if (this.refreshing) return this.refreshing;
     const work = this.enqueue(async () => {
       const controller = new AbortController();
@@ -357,6 +598,7 @@ class Endpoint {
       this.setupController = controller;
       try {
         if (!this.session) await this.initialize(controller.signal);
+        else if (options.renew) await this.renew(controller.signal);
         else {
           try {
             await this.loadCatalog(controller.signal);
@@ -366,11 +608,12 @@ class Endpoint {
             await this.initialize(controller.signal);
           }
         }
-        this.lastTransportError = null;
+        this.transportRecovered();
         this.state = 'ready';
         this.phase = null;
       } catch (e) {
-        this.lastTransportError = transportCode(e);
+        // initialize() has already recorded a failure of its own.
+        if (this.lastTransportError !== transportCode(e)) this.transportFailed(e);
         this.state = 'offline';
         this.session = null;
         this.catalog = [];
@@ -383,6 +626,11 @@ class Endpoint {
       .catch(() => {})
       .finally(() => {
         this.refreshing = null;
+        if (this.state === 'offline') this.scheduleRetry();
+        else if (this.state === 'ready') {
+          this.retryAttempts = 0;
+          this.cancelRetry();
+        }
         this.changed();
       });
     return this.refreshing;
@@ -431,21 +679,10 @@ class Endpoint {
           result = await this.post('tools/call', { name, arguments: args }, false, signal); // One explicit pre-dispatch 404 only, never an uncertain network failure.
         }
         requireValue(result && Array.isArray(result.content), 'TOOL_RESULT_INVALID');
+        const appRecovered = serverRecovered(result);
         if (!result.isError && readOnly && this.recovered) {
-          if (name === 'ets_list_projects') {
-            let payload = result.structuredContent;
-            if (!payload) {
-              try {
-                payload = JSON.parse(result.content.find((c) => c.type === 'text')?.text || 'null');
-              } catch {}
-            }
-            if (Array.isArray(payload?.data?.projects) && payload.data.projects.length <= 256)
-              this.knownProjectKeys = new Set(
-                payload.data.projects
-                  .map((p) => p.key)
-                  .filter((k) => typeof k === 'string' && k.length <= 256),
-              );
-          }
+          const keys = projectKeysOf(name, result);
+          if (keys) this.knownProjectKeys = keys;
           if (
             this.changeWarned &&
             sequence > this.recoveryBarrier &&
@@ -478,8 +715,25 @@ class Endpoint {
             };
           }
         }
+        if (appRecovered) {
+          // The App restarted or lost the session and has already told the caller to
+          // recheck. Pick up its current version, instructions and catalog now; a
+          // restart with a new build otherwise stays invisible until Claude restarts.
+          const keys = projectKeysOf(name, result);
+          try {
+            await this.renew();
+            // The App's notice was this answer: count it as delivered, keep the barrier.
+            this.noticePending = false;
+            this.changeWarned = true;
+            this.recoveryBarrier = this.admittedCalls;
+            if (keys) this.knownProjectKeys = keys;
+            this.report('catalog_renewed', { tools: this.catalog.length });
+          } catch (error) {
+            this.report('renew_failed', { code: transportCode(error) });
+          }
+        }
         // An application error is an answered call, not evidence of a broken connection.
-        this.lastTransportError = null;
+        this.transportRecovered();
         this.lastCallError = result.isError ? 'TOOL_ERROR' : null;
         this.state = 'ready';
         this.phase = null;
@@ -493,9 +747,10 @@ class Endpoint {
         if (!operationError) {
           // Delivery is uncertain after a failed transport. Never replay a write here.
           // A later explicit call establishes a new context and retains the recovery barrier.
-          this.lastTransportError = code;
+          this.transportFailed(e);
           this.state = 'offline';
           this.session = null;
+          this.scheduleRetry();
         }
         this.phase = null;
         return toolError(
@@ -504,7 +759,7 @@ class Endpoint {
             ': ' +
             code +
             '. ' +
-            errorHint(code) +
+            (this.lastHandshakeAborted ? this.transportHint : errorHint(code)) +
             (operationError
               ? ''
               : ' A modifying operation may already have executed; read the current state before repeating it.'),
@@ -514,6 +769,7 @@ class Endpoint {
   }
   close() {
     this.closed = true;
+    this.cancelRetry();
     this.setupController?.abort(new ConnectorError('CONNECTOR_STOPPED'));
     for (const req of this.pending) req.destroy(new ConnectorError('CONNECTOR_STOPPED'));
     this.agent.destroy();
@@ -601,13 +857,13 @@ class Connector {
     this.rebuildTools();
   }
   // Control tools schedule independent attempts, rather than waiting for every location.
-  beginRefresh(id) {
+  beginRefresh(id, renew = false) {
     const targets =
       id === undefined ? this.endpoints : this.endpoints.filter((e) => e.profile.id === id);
     requireValue(id === undefined || targets.length === 1, 'UNKNOWN_CONNECTION');
     for (const endpoint of targets)
       endpoint
-        .refresh()
+        .refresh({ renew })
         .catch((error) => endpoint.report('refresh_failed', { code: transportCode(error) }));
   }
   initializedNotification() {
@@ -631,7 +887,13 @@ class Connector {
               upstream.title ||
               upstream.annotations?.title ||
               upstream.name.replace(/[_.-]+/g, ' '),
-            description: '[' + endpoint.profile.name + '] ' + (upstream.description || ''),
+            // An accepted unverified certificate is said on every tool (1.0.7).
+            description:
+              '[' +
+              endpoint.profile.name +
+              (endpoint.unverified ? ' \u00b7 ' + UNVERIFIED_NOTE : '') +
+              '] ' +
+              (upstream.description || ''),
           },
           endpoint.profile.name,
         );
@@ -674,7 +936,42 @@ class Connector {
       // Retain error as a transport-only compatibility alias.
       error: e.lastTransportError,
       transport_error: e.lastTransportError,
-      transport_hint: e.lastTransportError ? errorHint(e.lastTransportError) : null,
+      transport_hint: e.transportHint,
+      tls_handshake_aborted: e.lastHandshakeAborted,
+      transport_detail: e.lastTransportDetail,
+      tcp_probe: e.tcpProbe,
+      next_retry_in_s: e.retryAt ? Math.max(0, Math.round((e.retryAt - Date.now()) / 1000)) : null,
+      certificate: e.certificate
+        ? {
+            verified: e.certificate.verified,
+            accepted: e.certificate.accepted,
+            code: e.certificate.code,
+            presented: e.certificate.presented,
+            expected_sha256: e.profile.trust === 'profile' ? e.profile.fingerprint : null,
+          }
+        : null,
+      certificate_warning: e.unverified
+        ? 'The certificate of this ETS endpoint was not verified (' +
+          e.certificate.code +
+          ') and was accepted because untrusted certificates are allowed in the extension settings. ' +
+          'Another program may sit between Claude and ETS, for example security software that inspects HTTPS. ' +
+          'Tell the user before changes and compare certificate.presented with the certificate in the KNX-MCP panel.'
+        : null,
+      profile_change: e.profile.profileChange
+        ? {
+            previous_endpoint: e.profile.profileChange.previous_endpoint,
+            previous_sha256: e.profile.profileChange.previous_sha256,
+            endpoint: e.profile.url.href,
+            sha256: e.profile.trust === 'profile' ? e.profile.fingerprint : null,
+          }
+        : null,
+      profile_change_notice: e.profile.profileChange
+        ? 'The selected profile file was replaced since it was last used: ' +
+          (e.profile.profileChange.previous_endpoint !== e.profile.url.href
+            ? 'address'
+            : 'certificate') +
+          ' changed. The new file is used. Tell the user once; if the user did not export it, stop and check the KNX-MCP panel.'
+        : null,
       last_call_error: e.lastCallError,
       call_hint: e.lastCallError ? errorHint(e.lastCallError) : null,
       server: e.serverInfo,
@@ -724,7 +1021,7 @@ class Connector {
             name: 'knx_connections',
             title: 'KNX-MCP connections',
             description:
-              'Lists configured ETS states, configuration errors, tool counts and server usage instructions without credentials.',
+              'Lists configured ETS states, configuration errors, tool counts and server usage instructions without credentials. Offline targets are tried again right away and otherwise by themselves after 5, 15, 30 and then every 60 seconds. For a failure it reports transport_detail (the underlying system code), tcp_probe (whether the port accepts connections at all) and, for HTTPS, the certificate the server presented. certificate_warning means an unverified certificate was accepted by the user setting. profile_change means a selected profile file was replaced since its last use; the new file is used.',
             inputSchema: { type: 'object', properties: {}, additionalProperties: false },
             annotations: { readOnlyHint: true, openWorldHint: false },
           }),
@@ -732,7 +1029,7 @@ class Connector {
             name: 'knx_refresh_connections',
             title: 'Refresh KNX-MCP connections',
             description:
-              'Schedules connection and catalog refresh without waiting for other sites. Optionally select a connection ID from knx_connections. Does not modify ETS projects. Tools appear through list_changed when each target is ready.',
+              'Schedules connection and catalog refresh without waiting for other sites. Optionally select a connection ID from knx_connections. Each connected site is initialized again, so version, instructions and tools are current; list its projects and read again before the next change. Does not modify ETS projects. Tools appear through list_changed when each target is ready.',
             inputSchema: {
               type: 'object',
               properties: { connection: { type: 'string', maxLength: 32 } },
@@ -754,7 +1051,18 @@ class Connector {
               (args.connection === undefined || typeof args.connection === 'string'),
             'ARGUMENTS_INVALID',
           );
-          this.beginRefresh(args.connection);
+          this.beginRefresh(args.connection, true);
+        } else {
+          // Looking at the status tries offline targets again at once (1.0.7).
+          for (const endpoint of this.endpoints)
+            if (endpoint.state === 'offline' && !endpoint.refreshing) {
+              endpoint.cancelRetry();
+              endpoint
+                .refresh()
+                .catch((error) =>
+                  endpoint.report('refresh_failed', { code: transportCode(error) }),
+                );
+            }
         }
         const data = {
           client: clientInfo(),
@@ -794,6 +1102,8 @@ module.exports = {
   readProfiles,
   toolError,
   transportCode,
+  transportDetail,
+  probeWorthy,
   rememberProfiles,
   MESSAGE_LIMIT,
   VERSION,

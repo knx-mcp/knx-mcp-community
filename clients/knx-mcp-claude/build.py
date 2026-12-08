@@ -318,7 +318,7 @@ def build(root, output, release=False, directory=False, approval_file=None):
     expected = (
         ["connection_files"]
         + [f"manual_{n}_{field}" for n in (1, 2) for field in ("name", "url", "token")]
-        + ["allow_insecure_http"]
+        + ["allow_insecure_http", "allow_untrusted_certificates"]
     )
     check(
         list(manifest["user_config"]) == expected,
@@ -347,6 +347,11 @@ def build(root, output, release=False, directory=False, approval_file=None):
         "HTTP must require explicit consent.",
     )
     check(
+        manifest["user_config"]["allow_untrusted_certificates"].get("type") == "boolean"
+        and manifest["user_config"]["allow_untrusted_certificates"].get("default") is False,
+        "Unverified certificates must require explicit consent.",
+    )
+    check(
         manifest["user_config"]["connection_files"]["multiple"] is True,
         "Multiple profiles required.",
     )
@@ -363,6 +368,7 @@ def build(root, output, release=False, directory=False, approval_file=None):
         for field in ("name", "url", "token")
     }
     expected_env["KNX_MCP_ALLOW_HTTP"] = "${user_config.allow_insecure_http}"
+    expected_env["KNX_MCP_ALLOW_UNTRUSTED_TLS"] = "${user_config.allow_untrusted_certificates}"
     check(
         manifest["server"]["mcp_config"].get("env") == expected_env,
         "Only explicit manual configuration may be passed through the environment.",

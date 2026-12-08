@@ -130,6 +130,11 @@ async function mock(name, key, secure = false, redirect = null) {
     let raw = '';
     request.on('data', (part) => (raw += part));
     request.on('end', () => {
+      if (request.method === 'DELETE') {
+        response.writeHead(200);
+        response.end();
+        return;
+      }
       if (request.headers.authorization !== 'Bearer ' + key) {
         response.writeHead(401);
         response.end('{"error":"unauthorized"}');
@@ -458,6 +463,7 @@ test('Manifest has exactly two ordered name URL token blocks, localized and sens
     'manual_2_url',
     'manual_2_token',
     'allow_insecure_http',
+    'allow_untrusted_certificates',
   ];
   assert.deepEqual(Object.keys(manifest.user_config), expected);
   assert.equal(manifest.user_config.connection_files.required, false);
@@ -546,4 +552,259 @@ test('Partial manual startup errors cannot expose a token through stderr', async
   assert(!stdout.includes('DO_NOT_PRINT_TOKEN'));
   assert(!stderr.includes('DO_NOT_PRINT_TOKEN'));
   assert(stderr.includes('MANUAL_1_COMPLETE_NAME_URL_TOKEN_REQUIRED'));
+});
+
+// 1.0.7: certificate decisions, failure details, port probe and automatic retry.
+function otherCertificate() {
+  const binary =
+    process.platform === 'win32' && fs.existsSync('C:\\Program Files\\Git\\usr\\bin\\openssl.exe')
+      ? 'C:\\Program Files\\Git\\usr\\bin\\openssl.exe'
+      : 'openssl';
+  const name = crypto.randomUUID();
+  execFileSync(
+    binary,
+    [
+      'req',
+      '-x509',
+      '-newkey',
+      'rsa:2048',
+      '-nodes',
+      '-subj',
+      '/CN=Inspecting Security Suite',
+      '-addext',
+      'subjectAltName=DNS:localhost,IP:127.0.0.1',
+      '-days',
+      '2',
+      '-keyout',
+      path.join(directory, name + '-key.pem'),
+      '-out',
+      path.join(directory, name + '-cert.pem'),
+    ],
+    { stdio: 'ignore' },
+  );
+  return {
+    cert: fs.readFileSync(path.join(directory, name + '-cert.pem'), 'utf8'),
+    key: fs.readFileSync(path.join(directory, name + '-key.pem')),
+  };
+}
+async function intercepting() {
+  const other = otherCertificate();
+  const state = { calls: 0 };
+  const server = https.createServer({ key: other.key, cert: other.cert }, (request, response) => {
+    state.calls++;
+    response.writeHead(401);
+    response.end('{}');
+  });
+  servers.push(server);
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  return {
+    url: `https://127.0.0.1:${server.address().port}/mcp`,
+    state,
+    sha256: new crypto.X509Certificate(other.cert).fingerprint256.replaceAll(':', ''),
+  };
+}
+async function connectWith(connections, options) {
+  const connector = new Connector(connections, options);
+  await connector.handle({
+    jsonrpc: '2.0',
+    id: 1,
+    method: 'initialize',
+    params: { protocolVersion: PROTOCOL },
+  });
+  await connector.refresh();
+  return connector;
+}
+test('A profile refuses another certificate before any HTTP byte and reports what was shown', async (t) => {
+  const server = await intercepting();
+  const c = await connectWith(load({}, [profile(server.url, 'key')]), { autoRetry: false });
+  t.after(() => c.close());
+  const status = c.status()[0];
+  assert.equal(status.connected, false);
+  assert.equal(status.transport_error, 'SERVER_IDENTITY_CHANGED');
+  assert.equal(server.state.calls, 0);
+  assert.equal(status.certificate.verified, false);
+  assert.equal(status.certificate.accepted, false);
+  assert.equal(status.certificate.presented.sha256, server.sha256);
+  assert.equal(status.certificate.presented.issuer, 'Inspecting Security Suite');
+  assert.equal(
+    status.certificate.expected_sha256,
+    new crypto.X509Certificate(pem).fingerprint256.replaceAll(':', ''),
+  );
+  assert.equal(status.certificate_warning, null);
+});
+test('Untrusted certificates are accepted only by the setting, and every tool says so', async (t) => {
+  const server = await mock('accepted', 'key', true);
+  // The pinned profile certificate differs from the one the server shows.
+  const other = await intercepting();
+  const c = await connectWith(load({}, [profile(other.url, 'key')]), {
+    allowUntrusted: true,
+    autoRetry: false,
+  });
+  t.after(() => c.close());
+  const status = c.status()[0];
+  assert.equal(status.certificate.verified, false);
+  assert.equal(status.certificate.accepted, true);
+  assert.match(status.certificate_warning, /not verified \(SERVER_IDENTITY_CHANGED\)/);
+  // The interceptor answered 401: the request went through.
+  assert.equal(other.state.calls, 1);
+  assert.equal(status.transport_error, 'HTTP_401');
+  // A verified connection carries no warning.
+  const good = await connectWith(load({}, [profile(server.url, 'key')]), {
+    allowUntrusted: true,
+    autoRetry: false,
+  });
+  t.after(() => good.close());
+  assert.equal(good.status()[0].connected, true);
+  assert.equal(good.status()[0].certificate.verified, true);
+  assert.equal(good.status()[0].certificate_warning, null);
+  assert(![...good.tools.values()].some((r) => r.visible.description.includes('not verified')));
+});
+test('Manual HTTPS with untrusted certificates allowed connects and marks the tools', async (t) => {
+  t.mock.method(tls, 'getCACertificates', () => []);
+  const server = await mock('manual-untrusted', 'key', true);
+  const c = await connectWith(load(settings(1, 'Inspected ETS', server.url, 'key')), {
+    allowUntrusted: true,
+    autoRetry: false,
+  });
+  t.after(() => c.close());
+  const status = c.status()[0];
+  assert.equal(status.connected, true);
+  assert.equal(status.certificate.accepted, true);
+  assert.equal(status.certificate.verified, false);
+  assert(status.certificate_warning);
+  const tools = [...c.tools.values()];
+  assert(tools.length > 0);
+  assert(tools.every((r) => r.visible.description.includes('certificate not verified')));
+});
+test('The untrusted option is false unless set to true, and invalid values are reported', () => {
+  const { loadConfiguration } = require('../server/configuration');
+  const base = { ...settings(1, 'Opt', 'https://localhost:51900/mcp', 'key') };
+  assert.equal(loadConfiguration([], base).allowUntrusted, false);
+  assert.equal(
+    loadConfiguration([], { ...base, KNX_MCP_ALLOW_UNTRUSTED_TLS: 'false' }).allowUntrusted,
+    false,
+  );
+  assert.equal(
+    loadConfiguration([], { ...base, KNX_MCP_ALLOW_UNTRUSTED_TLS: 'true' }).allowUntrusted,
+    true,
+  );
+  const invalid = loadConfiguration([], { ...base, KNX_MCP_ALLOW_UNTRUSTED_TLS: 'yes' });
+  assert.equal(invalid.allowUntrusted, false);
+  assert(invalid.errors.some((e) => e.code === 'UNTRUSTED_CONSENT_INVALID'));
+});
+test('An unnamed failure keeps its system code, never a message', () => {
+  const { transportDetail } = require('../server/connector');
+  const error = Object.assign(new Error('secret 10.0.0.1 text'), {
+    code: 'EWEIRD',
+    syscall: 'connect',
+  });
+  assert.deepEqual(transportDetail(error), { code: 'EWEIRD', syscall: 'connect' });
+  assert.equal(transportDetail(Object.assign(new Error('x'), { code: 'ECONNREFUSED' })), null);
+  const odd = transportDetail(
+    Object.assign(new Error('x'), { code: 'not a code; rm', syscall: 'Bad!' }),
+  );
+  assert.equal(odd.code, null);
+  assert.equal(odd.syscall, null);
+  assert(!JSON.stringify(transportDetail(error)).includes('secret'));
+});
+test('The port probe runs only where it can tell something new', () => {
+  const { probeWorthy } = require('../server/connector');
+  for (const code of [
+    'EACCES',
+    'EPERM',
+    'ETIMEDOUT',
+    'CONNECTION_SETUP_TIMEOUT',
+    'TLS_OR_NETWORK_FAILURE',
+  ])
+    assert.equal(probeWorthy(code), true, code);
+  for (const code of [
+    'ECONNREFUSED',
+    'ECONNRESET',
+    'EPROTO',
+    'ENOTFOUND',
+    'HTTP_401',
+    'SERVER_IDENTITY_CHANGED',
+    null,
+  ])
+    assert.equal(probeWorthy(code), false, String(code));
+});
+test('A server that ends the TLS setup before its certificate gets its own hint, no probe', async (t) => {
+  const net = require('node:net');
+  const sockets = new Set();
+  const server = net.createServer((socket) => {
+    sockets.add(socket);
+    socket.once('close', () => sockets.delete(socket));
+    socket.once('data', () => socket.destroy());
+  });
+  // The shared clean-up expects the HTTP server's method.
+  server.closeAllConnections = () => sockets.forEach((socket) => socket.destroy());
+  servers.push(server);
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const c = await connectWith(
+    load({}, [profile(`https://127.0.0.1:${server.address().port}/mcp`, 'key')]),
+    { autoRetry: false },
+  );
+  t.after(() => c.close());
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  const status = c.status()[0];
+  assert.equal(status.connected, false);
+  assert.equal(status.tls_handshake_aborted, true);
+  assert.equal(status.certificate, null);
+  assert.equal(status.tcp_probe, null);
+  assert.match(status.transport_hint, /aborted the TLS setup before showing a certificate/);
+  assert.match(status.transport_hint, /private key/);
+});
+test('A closed port is refused without a probe, and the target comes back by itself once ETS listens', async (t) => {
+  const server = http.createServer((request, response) => {
+    let raw = '';
+    request.on('data', (part) => (raw += part));
+    request.on('end', () => {
+      const body = JSON.parse(raw);
+      if (body.method === 'initialize') {
+        response.writeHead(200, { 'mcp-session-id': 'late-1', 'content-type': 'application/json' });
+        response.end(
+          JSON.stringify({
+            jsonrpc: '2.0',
+            id: body.id,
+            result: {
+              protocolVersion: PROTOCOL,
+              capabilities: { tools: {} },
+              serverInfo: { name: 'late' },
+            },
+          }),
+        );
+      } else if (body.method === 'notifications/initialized') {
+        response.writeHead(202);
+        response.end();
+      } else {
+        response.writeHead(200, { 'content-type': 'application/json' });
+        response.end(JSON.stringify({ jsonrpc: '2.0', id: body.id, result: { tools: [] } }));
+      }
+    });
+  });
+  servers.push(server);
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const port = server.address().port;
+  await new Promise((resolve) => server.close(resolve));
+  const c = await connectWith(
+    load({
+      ...settings(1, 'Late ETS', `http://127.0.0.1:${port}/mcp`, 'key'),
+      KNX_MCP_ALLOW_HTTP: 'true',
+    }),
+    { retryDelaysMs: [150] },
+  );
+  t.after(() => c.close());
+  assert.equal(c.status()[0].transport_error, 'ECONNREFUSED');
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  // Refused already says the port is closed - no probe (1.0.8).
+  assert.equal(c.status()[0].tcp_probe, null);
+  assert.equal(c.status()[0].tls_handshake_aborted, false);
+  assert.notEqual(c.status()[0].next_retry_in_s, null);
+  await new Promise((resolve) => server.listen(port, '127.0.0.1', resolve));
+  for (let i = 0; i < 40 && !c.status()[0].connected; i++)
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  const status = c.status()[0];
+  assert.equal(status.connected, true);
+  assert.equal(status.tcp_probe, null);
+  assert.equal(status.next_retry_in_s, null);
 });
