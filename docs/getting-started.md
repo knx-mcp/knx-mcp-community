@@ -1,6 +1,8 @@
 # Getting started with KNX-MCP
 
-This guide covers **KNX-MCP 1.2.1.0 · Release 3**.
+This guide covers **KNX-MCP 1.2.2.0 · Release 4**.
+
+> **New in Release 4: newer MCP clients and local models.** MCP 2025-11-25 and the stateless MCP 2026-07-28 are supported; tool profiles (`full`, `compact`, `core`) fit the tool list to smaller contexts — see [Tool profiles](#tool-profiles-for-local-models-and-small-contexts).
 
 > **Since Release 2: improved communication with encryption.** HTTPS directly in the app (optional), the access key as `Authorization: Bearer`, several agents at once, and direct connections for Microsoft Scout and GitHub Copilot. In many cases no proxy or bridge is needed any more.
 
@@ -71,7 +73,7 @@ With HTTPS enabled (see section 8), use the `https://` address shown in the pane
 
 ### Claude Desktop: the KNX-MCP extension (recommended)
 
-For Claude Desktop on Windows, install the **KNX-MCP extension** (`KNX-MCP-1.0.5.mcpb`) from the [GitHub release `claude-v1.0.5`](https://github.com/knx-mcp/knx-mcp-community/releases/tag/claude-v1.0.5). In KNX-MCP, enable HTTPS and export a connection profile under **Server settings**; select the profile in the extension settings in Claude. Up to 32 ETS endpoints can be connected, each with its own access key and certificate. No `mcp-remote` or Node.js configuration is needed. See the [extension guide](../clients/knx-mcp-claude/README.md) for setup, updates and troubleshooting.
+For Claude Desktop on Windows, install the **KNX-MCP extension** (`KNX-MCP-1.0.9.mcpb`) from the [GitHub release `claude-v1.0.9`](https://github.com/knx-mcp/knx-mcp-community/releases/tag/claude-v1.0.9). In KNX-MCP, enable HTTPS and export a connection profile under **Server settings**; select the profile in the extension settings in Claude. Up to 32 ETS endpoints can be connected, each with its own access key and certificate. No `mcp-remote` or Node.js configuration is needed. See the [extension guide](../clients/knx-mcp-claude/README.md) for setup, updates and troubleshooting.
 
 ### Claude Desktop and other clients via `mcp-remote`
 
@@ -99,6 +101,18 @@ Clients that only start local programs can use `mcp-remote` as the HTTP bridge. 
 ```
 
 `--allow-http` is only needed for an `http://` address. For ETS5, use port `51950` unless you changed it in KNX-MCP. For Claude Desktop the KNX-MCP extension above is the simpler way.
+
+### Tool profiles for local models and small contexts
+
+From 1.2.2.0 a client can choose how many tools and how much description it receives:
+
+| Profile | Content |
+|---|---|
+| `full` (default) | all tools with their detailed descriptions |
+| `compact` | all tools with reviewed shorter descriptions — fewer tokens, the same parameters |
+| `core` | selected reading tools to get to know a project |
+
+The default is set in **Server settings → Default tool profile**. A client can choose its own in the address, e.g. `http://127.0.0.1:51900/mcp?tools=core`, and narrow it with `groups=`, `add=` and `remove=` (comma-separated, e.g. `?tools=compact&groups=read,telegram`). The profile only selects what the client sees; permissions stay as set in the Tools tab. Local models, e.g. in Open WebUI, connect directly with the address and `Authorization: Bearer <KEY>`.
 
 ## 5. Understand permissions
 

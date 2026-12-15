@@ -1,6 +1,6 @@
 # KNX-MCP Community FAQ
 
-Applies to **KNX-MCP 1.2.1.0 (Release 3)** for **ETS5 5.7 or later and ETS6**. The documentation shipped with your installed app remains authoritative for your version.
+Applies to **KNX-MCP 1.2.2.0 (Release 4)** for **ETS5 5.7 or later and ETS6**. The documentation shipped with your installed app remains authoritative for your version.
 
 ## Where can I get KNX-MCP?
 
@@ -23,13 +23,23 @@ These are defaults, not fixed addresses: the port can be changed in Server setti
 
 KNX-MCP exposes an MCP endpoint using **Streamable HTTP**. MCP clients that support this transport can connect directly; clients requiring a local stdio process can use a suitable bridge. Client capabilities and configuration formats differ. Use the configuration shown inside KNX-MCP for your setup rather than assuming that every edition of a named AI product accepts the same connection settings.
 
+From **1.2.2.0 (Release 4)** KNX-MCP understands the MCP versions 2024-11-05, 2025-03-26, 2025-06-18 and 2025-11-25 as well as the stateless 2026-07-28, and answers in the version the client asks for.
+
+## Can I use local models with a small context?
+
+Yes. From **1.2.2.0** a client can choose a smaller tool profile in its address — `compact` (all tools with shorter descriptions) or `core` (selected reading tools), e.g. `http://127.0.0.1:51900/mcp?tools=core` — and narrow it with `groups=`, `add=` and `remove=`. The default profile is set in **Server settings**; permissions stay as set in the Tools tab. This helps local models, e.g. in Open WebUI, that have little room for the full tool list.
+
+## Which languages does KNX-MCP support?
+
+The panel is available in **English, German, Czech, French, Italian, Russian** and, from 1.2.2.0, **Simplified Chinese**. The help is available in the first six; with Simplified Chinese it is shown in English.
+
 ## Do I need additional skills or prompts?
 
 **No.** KNX-MCP exposes its MCP tools and descriptions directly. Optional [community skills](../skills/README.md) provide repeatable workflows; they are not required for basic use and cannot override ETS or KNX-MCP permissions.
 
 ## Does KNX-MCP run on Windows 11 with Smart App Control?
 
-Yes. From **Release 3 (1.2.1.0)** the KNX-MCP program files are signed through Microsoft, so Windows 11 loads them with **Smart App Control** switched on. Earlier versions are not code-signed; with Smart App Control switched on, install 1.2.1.0. If an earlier installation attempt left the folder `M037B-A02D7` and the file `M037B-A02D7.signature` behind in `C:\ProgramData\KNX\ETS6\Apps\AddIns` (ETS5: `…\ETS5\Apps\AddIns`), close ETS completely, delete both and install the app again.
+Yes. From **Release 3 (1.2.1.0)** the KNX-MCP program files are signed through Microsoft, so Windows 11 loads them with **Smart App Control** switched on. Earlier versions are not code-signed; with Smart App Control switched on, install 1.2.1.0 or later. If an earlier installation attempt left the folder `M037B-A02D7` and the file `M037B-A02D7.signature` behind in `C:\ProgramData\KNX\ETS6\Apps\AddIns` (ETS5: `…\ETS5\Apps\AddIns`), close ETS completely, delete both and install the app again.
 
 **ETS5:** when an app is installed, ETS5 checks its signature with a library of its own. On some Windows 11 systems with Smart App Control switched on, Windows does not load this library, and ETS5 reports that an application control policy blocked `Knx.AppCertification.Signing`. This affects the installation of ETS Apps in ETS5 in general, not KNX-MCP alone. Switch Smart App Control off for the installation (Windows Security → App & browser control → Smart App Control), or use ETS6, where the installation works with Smart App Control switched on.
 
